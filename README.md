@@ -20,7 +20,7 @@ let circuit: Circuit = serde_json::from_str(circuit_json).unwrap();
 let pk: ProvingKey = serde_json::from_str(proving_key_json).unwrap();
 let inputs: HashMap<String, Value> = serde_json::from_str(inputs_json).unwrap();
 
-let witness = circuit.witness(inputs).unwrap();
+let witness = circuit.compile().unwrap().witness(inputs).unwrap();
 let (proof, pub_signals) = prove(&pk, &witness, Fr::ZERO, Fr::ZERO).unwrap();
 ```
 

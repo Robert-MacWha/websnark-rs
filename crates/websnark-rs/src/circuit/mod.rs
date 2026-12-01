@@ -7,7 +7,7 @@ mod rt_ctx;
 pub(crate) mod value;
 mod witness;
 
-pub use circuit::Circuit;
+pub use circuit::{Circuit, CompiledCircuit};
 pub use value::{Value, ValueError};
 pub use witness::Witness;
 

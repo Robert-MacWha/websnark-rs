@@ -1,14 +1,14 @@
-use std::{fmt::Write, rc::Rc};
+use std::fmt::Write;
 
 use ark_bn254::Fr;
 use rustc_hash::FxHashMap;
 use tracing::debug;
 
 use crate::{
-    circom::{ast::Function, parse_function},
+    circom::ast::Function,
     circuit::{
         CircuitError,
-        circuit::Circuit,
+        circuit::{Circuit, CompiledCircuit},
         interpreter::execute_function,
         value::{Value, ValueError},
     },
@@ -26,9 +26,9 @@ pub struct RTCtx<'a> {
 
     scopes: Vec<FxHashMap<String, Value>>,
 
-    templates: FxHashMap<String, Rc<Function>>,
+    templates: &'a FxHashMap<String, Function>,
     #[allow(dead_code)]
-    functions: FxHashMap<String, Rc<Function>>,
+    functions: &'a FxHashMap<String, Function>,
 }
 
 /// The caller's scope, saved while a triggered component executes.
@@ -38,7 +38,8 @@ struct SavedScope {
 }
 
 impl<'a> RTCtx<'a> {
-    pub fn new(circuit: &'a Circuit) -> Result<Self, CircuitError> {
+    pub fn new(compiled: &'a CompiledCircuit) -> Self {
+        let circuit = &compiled.circuit;
         let n_signals = circuit.n_signals;
         #[allow(clippy::cast_possible_wrap)]
         let not_init_signals = circuit
@@ -47,39 +48,15 @@ impl<'a> RTCtx<'a> {
             .map(|c| c.input_signals as i64)
             .collect();
 
-        let templates = circuit
-            .templates
-            .iter()
-            .map(|(k, v)| {
-                let func = parse_function(v).map_err(|e| CircuitError::ParseError {
-                    source: e,
-                    function: k.clone(),
-                })?;
-                Ok((k.clone(), Rc::new(func)))
-            })
-            .collect::<Result<_, CircuitError>>()?;
-
-        let functions = circuit
-            .functions
-            .iter()
-            .map(|(k, v)| {
-                let func = parse_function(&v.func).map_err(|e| CircuitError::ParseError {
-                    source: e,
-                    function: k.clone(),
-                })?;
-                Ok((k.clone(), Rc::new(func)))
-            })
-            .collect::<Result<_, CircuitError>>()?;
-
-        Ok(Self {
+        Self {
             circuit,
             witness: vec![None; n_signals],
             not_init_signals,
             current_component: None,
             scopes: vec![FxHashMap::default()],
-            templates,
-            functions,
-        })
+            templates: &compiled.templates,
+            functions: &compiled.functions,
+        }
     }
 
     pub fn set_signal(
@@ -168,7 +145,7 @@ impl<'a> RTCtx<'a> {
 
     pub fn trigger_component(&mut self, c: usize) -> Result<(), CircuitError> {
         let (func, saved) = self.enter_component(c)?;
-        execute_function(self, &func)?;
+        execute_function(self, func)?;
         self.exit_component(c, saved);
         Ok(())
     }
@@ -178,21 +155,17 @@ impl<'a> RTCtx<'a> {
     //? Kept out of line so its locals don't add to `trigger_component`'s stack
     //? frame, which is on the stack once per level of component nesting.
     #[inline(never)]
-    fn enter_component(&mut self, c: usize) -> Result<(Rc<Function>, SavedScope), CircuitError> {
+    fn enter_component(&mut self, c: usize) -> Result<(&'a Function, SavedScope), CircuitError> {
         debug!("component triggered: {}", self.circuit.components[c].name);
         self.not_init_signals[c] -= 1;
 
         let component = &self.circuit.components[c];
-        let func = self
-            .templates
-            .get(&component.template)
-            .ok_or_else(|| {
-                CircuitError::RuntimeError(format!(
-                    "Template not defined: {} for component {}",
-                    component.template, component.name
-                ))
-            })?
-            .clone();
+        let func = self.templates.get(&component.template).ok_or_else(|| {
+            CircuitError::RuntimeError(format!(
+                "Template not defined: {} for component {}",
+                component.template, component.name
+            ))
+        })?;
 
         // Push new scope for this component
         let first_scope = self.scopes.first().cloned().unwrap_or_default();
@@ -342,9 +315,10 @@ fn append_selectors(out: &mut String, selectors: Vec<u32>) -> Result<(), Circuit
 mod tests {
     use super::*;
 
-    fn circuit() -> Circuit {
+    fn circuit() -> CompiledCircuit {
         let data = include_str!("../testdata/withdraw.json");
-        serde_json::from_str(data).unwrap()
+        let circuit: Circuit = serde_json::from_str(data).unwrap();
+        circuit.compile().unwrap()
     }
 
     fn num(n: u64) -> Value {
@@ -354,7 +328,7 @@ mod tests {
     #[test]
     fn full_name_signal() {
         let c = circuit();
-        let mut ctx = RTCtx::new(&c).unwrap();
+        let mut ctx = RTCtx::new(&c);
 
         ctx.current_component = Some("main".to_string());
         assert_eq!(ctx.build_signal_name("root", vec![]).unwrap(), "main.root");
@@ -371,7 +345,7 @@ mod tests {
     #[test]
     fn full_name_pin() {
         let c = circuit();
-        let mut ctx = RTCtx::new(&c).unwrap();
+        let mut ctx = RTCtx::new(&c);
 
         ctx.current_component = Some("main".to_string());
         assert_eq!(
@@ -387,7 +361,7 @@ mod tests {
     #[test]
     fn set_one_signal_and_get_back() {
         let c = circuit();
-        let mut ctx = RTCtx::new(&c).unwrap();
+        let mut ctx = RTCtx::new(&c);
 
         ctx.set_signal("one", vec![], Fr::from(1u64)).unwrap();
         assert_eq!(ctx.get_signal("one", vec![]).unwrap(), Fr::from(1u64));
@@ -396,7 +370,7 @@ mod tests {
     #[test]
     fn not_init_signals_starts_at_input_count() {
         let c = circuit();
-        let ctx = RTCtx::new(&c).unwrap();
+        let ctx = RTCtx::new(&c);
 
         assert_eq!(
             ctx.not_init_signals[0],
@@ -407,7 +381,7 @@ mod tests {
     #[test]
     fn set_get_var_scalar() {
         let c = circuit();
-        let mut ctx = RTCtx::new(&c).unwrap();
+        let mut ctx = RTCtx::new(&c);
 
         ctx.set_var("x", &[], num(42)).unwrap();
         assert_eq!(ctx.get_var("x", &[]).unwrap(), num(42));
@@ -416,7 +390,7 @@ mod tests {
     #[test]
     fn set_get_var_indexed() {
         let c = circuit();
-        let mut ctx = RTCtx::new(&c).unwrap();
+        let mut ctx = RTCtx::new(&c);
 
         ctx.set_var("x", &[2], num(7)).unwrap();
         assert_eq!(ctx.get_var("x", &[2]).unwrap(), num(7));
@@ -427,7 +401,7 @@ mod tests {
     #[test]
     fn set_get_var_nested() {
         let c = circuit();
-        let mut ctx = RTCtx::new(&c).unwrap();
+        let mut ctx = RTCtx::new(&c);
 
         ctx.set_var("x", &[1, 2], num(9)).unwrap();
         assert_eq!(ctx.get_var("x", &[1, 2]).unwrap(), num(9));
@@ -440,7 +414,7 @@ mod tests {
     #[test]
     fn get_var_falls_back_to_outer_scope() {
         let c = circuit();
-        let mut ctx = RTCtx::new(&c).unwrap();
+        let mut ctx = RTCtx::new(&c);
 
         ctx.set_var("x", &[], num(5)).unwrap();
         ctx.scopes.push(FxHashMap::default());
@@ -450,7 +424,7 @@ mod tests {
     #[test]
     fn set_var_shadows_outer_scope() {
         let c = circuit();
-        let mut ctx = RTCtx::new(&c).unwrap();
+        let mut ctx = RTCtx::new(&c);
 
         ctx.set_var("x", &[], num(5)).unwrap();
         ctx.scopes.push(FxHashMap::default());
@@ -463,7 +437,7 @@ mod tests {
     #[test]
     fn get_var_undefined_errors() {
         let c = circuit();
-        let ctx = RTCtx::new(&c).unwrap();
+        let ctx = RTCtx::new(&c);
 
         assert!(ctx.get_var("nope", &[]).is_err());
     }

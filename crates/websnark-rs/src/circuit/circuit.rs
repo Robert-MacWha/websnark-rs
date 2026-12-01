@@ -4,7 +4,10 @@ use ark_bn254::Fr;
 use rustc_hash::FxHashMap;
 use tracing::instrument;
 
-use crate::circuit::{CircuitError, Witness, rt_ctx::RTCtx, value::Value};
+use crate::{
+    circom::{ast, parse_function},
+    circuit::{CircuitError, Witness, rt_ctx::RTCtx, value::Value},
+};
 
 /// CircomV1-compatible circuit definition.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -50,16 +53,25 @@ pub struct Function {
     pub func: String,
 }
 
-impl Circuit {
+/// A [`Circuit`] with its templates and functions parsed, ready to generate
+/// witnesses.
+#[derive(Debug, Clone)]
+pub struct CompiledCircuit {
+    pub(crate) circuit: Circuit,
+    pub(crate) templates: FxHashMap<String, ast::Function>,
+    pub(crate) functions: FxHashMap<String, ast::Function>,
+}
+
+impl CompiledCircuit {
     /// Generate the witness for a given circuit and input signals. The `input_signals`
     /// map should contain the named input values for the circuit.
     ///
     /// # Errors
-    /// Returns an error if the circuit or input signals are invalid, or if the
-    /// witness cannot be generated.
+    /// Returns an error if the input signals are invalid, or if the witness
+    /// cannot be generated.
     #[instrument(skip_all)]
     pub fn witness(&self, input_signals: HashMap<String, Value>) -> Result<Witness, CircuitError> {
-        let mut ctx = RTCtx::new(self)?;
+        let mut ctx = RTCtx::new(self);
         ctx.set_signal("one", vec![], Fr::from(1u64))?;
 
         for (c, v) in ctx.not_init_signals.clone().iter().enumerate() {
@@ -94,6 +106,45 @@ impl Circuit {
             .collect::<Result<Vec<Fr>, CircuitError>>()?;
         Ok(Witness::new(output))
     }
+}
+
+impl Circuit {
+    /// Parses the circuit's templates and functions.
+    ///
+    /// Compile once, then call [`CompiledCircuit::witness`] for each set of
+    /// inputs.
+    ///
+    /// # Errors
+    /// Returns an error if a template or function fails to parse, or if a
+    /// component's template is missing.
+    #[instrument(skip_all)]
+    pub fn compile(&self) -> Result<CompiledCircuit, CircuitError> {
+        let templates = self
+            .templates
+            .iter()
+            .map(|(name, src)| Ok((name.clone(), parse(name, src)?)))
+            .collect::<Result<FxHashMap<_, _>, CircuitError>>()?;
+        let functions = self
+            .functions
+            .iter()
+            .map(|(name, f)| Ok((name.clone(), parse(name, &f.func)?)))
+            .collect::<Result<_, CircuitError>>()?;
+        if let Some(c) = self
+            .components
+            .iter()
+            .find(|c| !templates.contains_key(&c.template))
+        {
+            return Err(CircuitError::RuntimeError(format!(
+                "Template not defined: {} for component {}",
+                c.template, c.name
+            )));
+        }
+        Ok(CompiledCircuit {
+            circuit: self.clone(),
+            templates,
+            functions,
+        })
+    }
 
     /// Returns the index of the i-th input
     ///
@@ -114,6 +165,13 @@ impl Circuit {
         let idx = self.input_idx(i)?;
         Ok(self.signals[idx].names.join(","))
     }
+}
+
+fn parse(name: &str, src: &str) -> Result<ast::Function, CircuitError> {
+    parse_function(src).map_err(|source| CircuitError::ParseError {
+        source,
+        function: name.to_string(),
+    })
 }
 
 fn iterate_selector(
@@ -153,7 +211,7 @@ mod tests {
         let expected_witness_data = include_str!("../testdata/witness.json");
         let expected_witness: Witness = serde_json::from_str(expected_witness_data).unwrap();
 
-        let witness = circuit.witness(input_signals).unwrap();
+        let witness = circuit.compile().unwrap().witness(input_signals).unwrap();
         assert_eq!(witness, expected_witness);
     }
 
@@ -173,7 +231,7 @@ mod tests {
         let expected_witness_data = include_str!("../testdata/witness.json");
         let expected_witness: Witness = serde_json::from_str(expected_witness_data).unwrap();
 
-        let witness = circuit.witness(input_signals).unwrap();
+        let witness = circuit.compile().unwrap().witness(input_signals).unwrap();
         assert_eq!(witness, expected_witness);
     }
 }
