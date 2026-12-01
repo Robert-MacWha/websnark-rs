@@ -11,6 +11,7 @@ use crate::{
         CircuitError,
         circuit::{Circuit, CompiledCircuit},
         interpreter::execute_function,
+        layout::Layout,
         value::{Value, ValueError},
     },
 };
@@ -27,7 +28,7 @@ pub struct RTCtx<'a> {
     pub circuit: &'a Circuit,
     pub witness: Vec<Option<Fr>>,
     pub not_init_signals: Vec<i64>,
-    pub current_component: Option<String>,
+    pub current_component: Option<usize>,
 
     scopes: Vec<FxHashMap<String, Value>>,
 
@@ -40,6 +41,7 @@ pub struct RTCtx<'a> {
     /// `MontgomeryAdd` computes `1 / (a - d)` from fixed curve parameters.
     inverses: Box<[(Fr, Fr)]>,
 
+    layout: &'a Layout,
     templates: &'a FxHashMap<String, Function>,
     functions: &'a FxHashMap<String, Function>,
 }
@@ -54,7 +56,7 @@ pub enum Stop {
 /// The caller's scope, saved while a triggered component executes.
 struct SavedScope {
     scopes: Vec<FxHashMap<String, Value>>,
-    component: Option<String>,
+    component: Option<usize>,
 }
 
 impl<'a> RTCtx<'a> {
@@ -80,6 +82,7 @@ impl<'a> RTCtx<'a> {
             ready,
             waiting: FxHashMap::default(),
             inverses: vec![(Fr::ONE, Fr::ONE); 64].into_boxed_slice(),
+            layout: &compiled.layout,
             templates: &compiled.templates,
             functions: &compiled.functions,
         }
@@ -91,13 +94,14 @@ impl<'a> RTCtx<'a> {
         selectors: Vec<u32>,
         value: Fr,
     ) -> Result<(), CircuitError> {
-        let full = self.build_signal_name(name, selectors)?;
-        self.set_signal_full(&full, value)
+        let s_id = self.signal_id(name, selectors)?;
+        self.set_signal_full(s_id, value);
+        Ok(())
     }
 
     pub fn get_signal(&self, name: &str, selectors: Vec<u32>) -> Result<Fr, Stop> {
-        let full = self.build_signal_name(name, selectors)?;
-        self.get_signal_full(&full)
+        let s_id = self.signal_id(name, selectors)?;
+        self.get_signal_full(s_id)
     }
 
     pub fn set_pin(
@@ -108,8 +112,9 @@ impl<'a> RTCtx<'a> {
         signal_sels: Vec<u32>,
         value: Fr,
     ) -> Result<(), CircuitError> {
-        let full = self.build_pin_name(component_name, component_sels, signal_name, signal_sels)?;
-        self.set_signal_full(&full, value)
+        let s_id = self.pin_id(component_name, component_sels, signal_name, signal_sels)?;
+        self.set_signal_full(s_id, value);
+        Ok(())
     }
 
     pub fn get_pin(
@@ -119,8 +124,8 @@ impl<'a> RTCtx<'a> {
         signal_name: &str,
         signal_sels: Vec<u32>,
     ) -> Result<Fr, Stop> {
-        let full = self.build_pin_name(component_name, component_sels, signal_name, signal_sels)?;
-        self.get_signal_full(&full)
+        let s_id = self.pin_id(component_name, component_sels, signal_name, signal_sels)?;
+        self.get_signal_full(s_id)
     }
 
     pub fn set_var(
@@ -223,7 +228,7 @@ impl<'a> RTCtx<'a> {
         let new_scope = vec![first_scope, component.params.clone()];
         let saved = SavedScope {
             scopes: std::mem::replace(&mut self.scopes, new_scope),
-            component: self.current_component.replace(component.name.clone()),
+            component: self.current_component.replace(c),
         };
         Ok((func, saved))
     }
@@ -235,8 +240,44 @@ impl<'a> RTCtx<'a> {
         debug!("component finished: {}", self.circuit.components[c].name);
     }
 
+    /// Witness index of signal `name[selectors]` of the current component.
+    fn signal_id(&self, name: &str, selectors: Vec<u32>) -> Result<usize, CircuitError> {
+        let found = self
+            .current_component
+            .and_then(|c| self.layout.signal(c, name, &selectors));
+        match found {
+            Some(s_id) => Ok(s_id),
+            None => self.signal_idx(&self.build_signal_name(name, selectors)?),
+        }
+    }
+
+    /// Witness index of signal `signal_name[signal_sels]` of sub-component
+    /// `component_name[component_sels]`.
+    fn pin_id(
+        &self,
+        component_name: &str,
+        component_sels: Vec<u32>,
+        signal_name: &str,
+        signal_sels: Vec<u32>,
+    ) -> Result<usize, CircuitError> {
+        let found = self
+            .current_component
+            .and_then(|c| self.layout.component(c, component_name, &component_sels))
+            .and_then(|sub| self.layout.signal(sub, signal_name, &signal_sels));
+        match found {
+            Some(s_id) => Ok(s_id),
+            None => self.signal_idx(&self.build_pin_name(
+                component_name,
+                component_sels,
+                signal_name,
+                signal_sels,
+            )?),
+        }
+    }
+
     fn build_signal_name(&self, name: &str, selectors: Vec<u32>) -> Result<String, CircuitError> {
-        let mut s = if let Some(current) = &self.current_component {
+        let mut s = if let Some(current) = self.current_component {
+            let current = &self.circuit.components[current].name;
             format!("{current}.{name}")
         } else {
             name.to_string()
@@ -254,7 +295,8 @@ impl<'a> RTCtx<'a> {
     ) -> Result<String, CircuitError> {
         let mut s = if component_name == "one" {
             "one".to_string()
-        } else if let Some(current) = &self.current_component {
+        } else if let Some(current) = self.current_component {
+            let current = &self.circuit.components[current].name;
             format!("{current}.{component_name}")
         } else {
             component_name.to_string()
@@ -274,15 +316,11 @@ impl<'a> RTCtx<'a> {
             .map_err(|_| CircuitError::RuntimeError(format!("Signal not found: {full}")))
     }
 
-    fn get_signal_full(&self, full: &str) -> Result<Fr, Stop> {
-        // tracing::trace!("get {full}");
-        let s_id = self.signal_idx(full)?;
+    fn get_signal_full(&self, s_id: usize) -> Result<Fr, Stop> {
         self.witness[s_id].ok_or(Stop::Blocked(s_id))
     }
 
-    fn set_signal_full(&mut self, full: &str, value: Fr) -> Result<(), CircuitError> {
-        // tracing::trace!("set {full} = {value}");
-        let s_id = self.signal_idx(full)?;
+    fn set_signal_full(&mut self, s_id: usize, value: Fr) {
         let first_init = self.witness[s_id].is_none();
         self.witness[s_id] = Some(value);
 
@@ -297,7 +335,6 @@ impl<'a> RTCtx<'a> {
                 self.ready.extend(waiting);
             }
         }
-        Ok(())
     }
 
     /// Returns `1 / f`, memoizing recent results.
@@ -389,7 +426,7 @@ mod tests {
         let c = circuit();
         let mut ctx = RTCtx::new(&c);
 
-        ctx.current_component = Some("main".to_string());
+        ctx.current_component = Some(c.circuit.component_name2_idx["main"]);
         assert_eq!(ctx.build_signal_name("root", vec![]).unwrap(), "main.root");
         assert_eq!(
             ctx.build_signal_name("out", vec![3]).unwrap(),
@@ -406,7 +443,7 @@ mod tests {
         let c = circuit();
         let mut ctx = RTCtx::new(&c);
 
-        ctx.current_component = Some("main".to_string());
+        ctx.current_component = Some(c.circuit.component_name2_idx["main"]);
         assert_eq!(
             ctx.build_pin_name("one", vec![], "x", vec![]).unwrap(),
             "one.x"

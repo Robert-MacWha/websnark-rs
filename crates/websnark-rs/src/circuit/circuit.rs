@@ -6,7 +6,7 @@ use tracing::instrument;
 
 use crate::{
     circom::{ast, parse_function},
-    circuit::{CircuitError, Witness, rt_ctx::RTCtx, value::Value},
+    circuit::{CircuitError, Witness, layout::Layout, rt_ctx::RTCtx, value::Value},
 };
 
 /// CircomV1-compatible circuit definition.
@@ -60,6 +60,7 @@ pub struct CompiledCircuit {
     pub(crate) circuit: Circuit,
     pub(crate) templates: FxHashMap<String, ast::Function>,
     pub(crate) functions: FxHashMap<String, ast::Function>,
+    pub(crate) layout: Layout,
 }
 
 impl CompiledCircuit {
@@ -75,7 +76,7 @@ impl CompiledCircuit {
         ctx.set_signal("one", vec![], Fr::from(1u64))?;
 
         for (name, values) in input_signals {
-            ctx.current_component = Some("main".to_string());
+            ctx.current_component = self.circuit.component_name2_idx.get("main").copied();
             iterate_selector(&mut ctx, &name, values, &mut Vec::new())?;
         }
         ctx.run()?;
@@ -138,6 +139,7 @@ impl Circuit {
             circuit: self.clone(),
             templates,
             functions,
+            layout: Layout::build(self),
         })
     }
 

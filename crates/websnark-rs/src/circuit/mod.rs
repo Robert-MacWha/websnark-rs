@@ -3,6 +3,7 @@
 #[allow(clippy::module_inception)]
 mod circuit;
 mod interpreter;
+mod layout;
 mod rt_ctx;
 pub(crate) mod value;
 mod witness;
