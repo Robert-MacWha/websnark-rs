@@ -2,47 +2,72 @@ use num_bigint::BigInt;
 use std::str::FromStr;
 use crate::circom::ast::{Expr, Stmt, Function, BinOpKind};
 use crate::circuit::value::bigint_to_fr;
+use crate::circom::lexer::Tok;
+use lalrpop_util::ParseError;
 
-grammar;
+grammar<'input>;
 
-// ---------------------------------------------------------------------------
-// Lexer
-// ---------------------------------------------------------------------------
+// Tokens come from `lexer.rs`.
+extern {
+    type Location = usize;
+    type Error = String;
 
-match {
-    r"[ \t\r\n]+"                       => { },
-    r"//[^\n\r]*"                       => { },
-
-    // Keywords
-    "function", "ctx", "bigInt", "__P__", "__MASK__",
-
-
-    // Literals
-    r"[0-9]+"                           => INT,
-    r#""[^"]*""#                        => STR,
-
-    // Punctuation
-    ".", ",", ";", "?", ":", "||",
-    "(", ")", "[", "]", "{", "}",
-
-    // Control flow
-    "if", "else", "while", "for", "return",
-
-    // Method names
-    "setSignal", "getSignal", "setPin", "getPin", "setVar", "getVar", "assert", "callFunction",
-    "add", "sub", "mul", "mod", "div",
-    "inverse", "modPow",
-    "eq", "neq", "lt", "gt", "greater", "shl", "shr", "and"
-} else {
-    r"[a-zA-Z_][a-zA-Z0-9_]*"          => IDENT,
-    _
+    enum Tok<'input> {
+        "function" => Tok::Ident("function"),
+        "ctx" => Tok::Ident("ctx"),
+        "bigInt" => Tok::Ident("bigInt"),
+        "__P__" => Tok::Ident("__P__"),
+        "__MASK__" => Tok::Ident("__MASK__"),
+        "if" => Tok::Ident("if"),
+        "else" => Tok::Ident("else"),
+        "while" => Tok::Ident("while"),
+        "for" => Tok::Ident("for"),
+        "return" => Tok::Ident("return"),
+        "setSignal" => Tok::Ident("setSignal"),
+        "getSignal" => Tok::Ident("getSignal"),
+        "setPin" => Tok::Ident("setPin"),
+        "getPin" => Tok::Ident("getPin"),
+        "setVar" => Tok::Ident("setVar"),
+        "getVar" => Tok::Ident("getVar"),
+        "assert" => Tok::Ident("assert"),
+        "callFunction" => Tok::Ident("callFunction"),
+        "add" => Tok::Ident("add"),
+        "sub" => Tok::Ident("sub"),
+        "mul" => Tok::Ident("mul"),
+        "mod" => Tok::Ident("mod"),
+        "div" => Tok::Ident("div"),
+        "inverse" => Tok::Ident("inverse"),
+        "modPow" => Tok::Ident("modPow"),
+        "eq" => Tok::Ident("eq"),
+        "neq" => Tok::Ident("neq"),
+        "lt" => Tok::Ident("lt"),
+        "gt" => Tok::Ident("gt"),
+        "greater" => Tok::Ident("greater"),
+        "shl" => Tok::Ident("shl"),
+        "shr" => Tok::Ident("shr"),
+        "and" => Tok::Ident("and"),
+        "." => Tok::Punct("."),
+        "," => Tok::Punct(","),
+        ";" => Tok::Punct(";"),
+        "?" => Tok::Punct("?"),
+        ":" => Tok::Punct(":"),
+        "(" => Tok::Punct("("),
+        ")" => Tok::Punct(")"),
+        "[" => Tok::Punct("["),
+        "]" => Tok::Punct("]"),
+        "{" => Tok::Punct("{"),
+        "}" => Tok::Punct("}"),
+        "||" => Tok::OrOr,
+        INT => Tok::Int(<&'input str>),
+        STR => Tok::Str(<&'input str>),
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Terminals
 // ---------------------------------------------------------------------------
 
-StringVal: String = <s:STR> => s[1..s.len()-1].to_string();
+StringVal: String = <s:STR> => s.to_string();
 IntVal: BigInt    = <s:INT> => BigInt::from_str(s).unwrap();
 IndexList: Vec<Expr> = {
     "[" "]"                            => vec![],
@@ -159,11 +184,11 @@ Primary: Expr = {
     // Bare string literal in expr position. snarkjs emits decimal-digit strings
     // as the canonical BigInt literal form (e.g. `setVar("a", [], "1")`, array
     // elements in Pedersen/MiMCFeistel).
-    <s:StringVal> => {
-        let n = BigInt::from_str(&s)
-            .unwrap_or_else(|_| panic!("expected digit string in expr position, got {:?}", s));
-        let fr = bigint_to_fr(&n);
-        Expr::NumberLit(fr)
+    <s:StringVal> =>? {
+        let n = BigInt::from_str(&s).map_err(|_| ParseError::User {
+            error: format!("expected digit string in expr position, got {s:?}"),
+        })?;
+        Ok(Expr::NumberLit(bigint_to_fr(&n)))
     },
 
     // Bare integer literal
