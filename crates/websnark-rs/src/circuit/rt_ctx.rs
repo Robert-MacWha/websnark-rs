@@ -1,6 +1,7 @@
 use std::fmt::Write;
 
 use ark_bn254::Fr;
+use ark_ff::Field;
 use rustc_hash::FxHashMap;
 use tracing::debug;
 
@@ -34,6 +35,10 @@ pub struct RTCtx<'a> {
     ready: Vec<usize>,
     /// Components waiting for each unset signal.
     waiting: FxHashMap<usize, Vec<usize>>,
+    /// Recent inversions, indexed by the low bits of the input. Templates
+    /// often invert the same constant in every instance: circomlib's
+    /// `MontgomeryAdd` computes `1 / (a - d)` from fixed curve parameters.
+    inverses: Box<[(Fr, Fr)]>,
 
     templates: &'a FxHashMap<String, Function>,
     functions: &'a FxHashMap<String, Function>,
@@ -74,6 +79,7 @@ impl<'a> RTCtx<'a> {
             scopes: vec![FxHashMap::default()],
             ready,
             waiting: FxHashMap::default(),
+            inverses: vec![(Fr::ONE, Fr::ONE); 64].into_boxed_slice(),
             templates: &compiled.templates,
             functions: &compiled.functions,
         }
@@ -292,6 +298,17 @@ impl<'a> RTCtx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Returns `1 / f`, memoizing recent results.
+    pub fn inverse(&mut self, f: Fr) -> Result<Fr, CircuitError> {
+        #[expect(clippy::cast_possible_truncation, reason = "reduced modulo the length")]
+        let slot = (f.0.0[0] % self.inverses.len() as u64) as usize;
+        let entry = &mut self.inverses[slot];
+        if entry.0 != f {
+            *entry = (f, f.inverse().ok_or(CircuitError::InvalidInverse)?);
+        }
+        Ok(entry.1)
     }
 
     #[allow(clippy::unused_self)]

@@ -309,7 +309,7 @@ fn execute_binop(ctx: &mut RTCtx, op: BinOpKind, lhs: &Expr, rhs: &Expr) -> Resu
 fn execute_inverse(ctx: &mut RTCtx, base: &Expr, modulos: &Expr) -> Result<Fr, Stop> {
     check_modulus(modulos)?;
     let base = execute_scalar_expr(ctx, base)?;
-    Ok(base.inverse().ok_or(CircuitError::InvalidInverse)?)
+    Ok(ctx.inverse(base)?)
 }
 
 #[inline(never)]
