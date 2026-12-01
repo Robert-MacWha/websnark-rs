@@ -4,7 +4,7 @@ use ark_ff::{AdditiveGroup, Field};
 use crate::{
     circom::ast::{BinOpKind, Expr, Function, Stmt},
     circuit::{
-        CircuitError, Value,
+        CircuitError, Value, ValueError,
         rt_ctx::{RTCtx, Stop},
         value::{bigint_to_fr, fr_to_bigint, fr_to_u32},
     },
@@ -285,8 +285,8 @@ fn execute_binop(ctx: &mut RTCtx, op: BinOpKind, lhs: &Expr, rhs: &Expr) -> Resu
         }
         BinOpKind::Eq => Ok(Fr::from(u64::from(lhs == rhs))),
         BinOpKind::Neq => Ok(Fr::from(u64::from(lhs != rhs))),
-        BinOpKind::Lt => Ok(Fr::from(u64::from(lhs < rhs))),
-        BinOpKind::Gt => Ok(Fr::from(u64::from(lhs > rhs))),
+        BinOpKind::Lt => Ok(Fr::from(u64::from(less_than(ctx, lhs, rhs)))),
+        BinOpKind::Gt => Ok(Fr::from(u64::from(less_than(ctx, rhs, lhs)))),
         BinOpKind::And => {
             let lhs = fr_to_bigint(lhs);
             let rhs = fr_to_bigint(rhs);
@@ -347,7 +347,11 @@ fn execute_exprs(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<Value>, Stop> {
 fn execute_selectors(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<u32>, Stop> {
     let mut res = Vec::with_capacity(exprs.len());
     for expr in exprs {
-        res.push(fr_to_u32(execute_scalar_expr(ctx, expr)?)?);
+        let f = execute_scalar_expr(ctx, expr)?;
+        let s = ctx
+            .small(f)
+            .ok_or_else(|| ValueError::InvalidNumber(f.to_string()))?;
+        res.push(s);
     }
     Ok(res)
 }
@@ -360,6 +364,14 @@ fn check_modulus(modulus: &Expr) -> Result<(), CircuitError> {
         Err(CircuitError::RuntimeError(
             "only __P__ is supported as a modulus".to_string(),
         ))
+    }
+}
+
+/// `a < b` on canonical integer values.
+fn less_than(ctx: &mut RTCtx, a: Fr, b: Fr) -> bool {
+    match (ctx.small(a), ctx.small(b)) {
+        (Some(a), Some(b)) => a < b,
+        _ => a < b,
     }
 }
 

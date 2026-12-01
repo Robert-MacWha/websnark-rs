@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use ark_bn254::Fr;
-use ark_ff::Field;
+use ark_ff::{AdditiveGroup, Field};
 use rustc_hash::FxHashMap;
 use tracing::debug;
 
@@ -12,7 +12,7 @@ use crate::{
         circuit::{Circuit, CompiledCircuit},
         interpreter::execute_function,
         layout::Layout,
-        value::{Value, ValueError},
+        value::{Value, ValueError, fr_to_u32},
     },
 };
 
@@ -40,6 +40,11 @@ pub struct RTCtx<'a> {
     /// often invert the same constant in every instance: circomlib's
     /// `MontgomeryAdd` computes `1 / (a - d)` from fixed curve parameters.
     inverses: Box<[(Fr, Fr)]>,
+    /// Recent conversions of field elements to integers, indexed by the low
+    /// bits of the input; `u64::MAX` marks values of `2^32` or more. Selectors
+    /// and loop bounds are small values that recur constantly, and each
+    /// conversion otherwise needs a Montgomery reduction.
+    integers: Box<[(Fr, u64)]>,
 
     layout: &'a Layout,
     templates: &'a FxHashMap<String, Function>,
@@ -82,6 +87,7 @@ impl<'a> RTCtx<'a> {
             ready,
             waiting: FxHashMap::default(),
             inverses: vec![(Fr::ONE, Fr::ONE); 64].into_boxed_slice(),
+            integers: vec![(Fr::ZERO, 0); 512].into_boxed_slice(),
             layout: &compiled.layout,
             templates: &compiled.templates,
             functions: &compiled.functions,
@@ -346,6 +352,19 @@ impl<'a> RTCtx<'a> {
             *entry = (f, f.inverse().ok_or(CircuitError::InvalidInverse)?);
         }
         Ok(entry.1)
+    }
+
+    /// Returns `f` as an integer if it is below `2^32`, memoizing recent
+    /// results.
+    pub fn small(&mut self, f: Fr) -> Option<u32> {
+        let limbs = &f.0.0;
+        #[expect(clippy::cast_possible_truncation, reason = "reduced modulo the length")]
+        let slot = ((limbs[0] ^ (limbs[0] >> 32) ^ limbs[1]) % self.integers.len() as u64) as usize;
+        let entry = &mut self.integers[slot];
+        if entry.0 != f {
+            *entry = (f, fr_to_u32(f).map_or(u64::MAX, u64::from));
+        }
+        u32::try_from(entry.1).ok()
     }
 
     #[allow(clippy::unused_self)]
