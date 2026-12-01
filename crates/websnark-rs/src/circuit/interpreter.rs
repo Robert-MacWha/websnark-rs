@@ -106,7 +106,7 @@ fn execute_scalar_expr(ctx: &mut RTCtx, expr: &Expr) -> Result<Fr, Stop> {
             lhs,
             rhs,
         } => {
-            debug_assert!(matches!(rhs.as_ref(), Expr::PrimeConst));
+            check_modulus(rhs)?;
             execute_scalar_expr(ctx, lhs)
         }
         //? MASK == 2^254 - 1 and every valid Fr value is < prime < 2^254, so this is a no-op.
@@ -203,7 +203,7 @@ fn execute_set_var(
 #[inline(never)]
 fn execute_call_function(ctx: &mut RTCtx, name: &str, args: &[Expr]) -> Result<Value, Stop> {
     let args = execute_exprs(ctx, args)?;
-    Ok(ctx.call_function(name, &args)?)
+    ctx.call_function(name, &args)
 }
 
 #[inline(never)]
@@ -276,6 +276,9 @@ fn execute_binop(ctx: &mut RTCtx, op: BinOpKind, lhs: &Expr, rhs: &Expr) -> Resu
         BinOpKind::Mul => Ok(lhs * rhs),
         BinOpKind::Mod => unreachable!("handled in execute_scalar_expr"),
         BinOpKind::Div => {
+            if rhs == Fr::ZERO {
+                return Err(CircuitError::RuntimeError("division by zero".to_string()).into());
+            }
             let lhs = fr_to_bigint(lhs);
             let rhs = fr_to_bigint(rhs);
             Ok(bigint_to_fr(&(lhs / rhs)))
@@ -304,14 +307,14 @@ fn execute_binop(ctx: &mut RTCtx, op: BinOpKind, lhs: &Expr, rhs: &Expr) -> Resu
 
 #[inline(never)]
 fn execute_inverse(ctx: &mut RTCtx, base: &Expr, modulos: &Expr) -> Result<Fr, Stop> {
-    debug_assert!(matches!(modulos, Expr::PrimeConst));
+    check_modulus(modulos)?;
     let base = execute_scalar_expr(ctx, base)?;
     Ok(base.inverse().ok_or(CircuitError::InvalidInverse)?)
 }
 
 #[inline(never)]
 fn execute_mod_pow(ctx: &mut RTCtx, base: &Expr, exp: &Expr, modulos: &Expr) -> Result<Fr, Stop> {
-    debug_assert!(matches!(modulos, Expr::PrimeConst));
+    check_modulus(modulos)?;
     let base = execute_scalar_expr(ctx, base)?;
     let exp = fr_to_u32(execute_scalar_expr(ctx, exp)?)?;
     Ok(base.pow([u64::from(exp)]))
@@ -347,6 +350,17 @@ fn execute_selectors(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<u32>, Stop> 
         res.push(fr_to_u32(execute_scalar_expr(ctx, expr)?)?);
     }
     Ok(res)
+}
+
+/// Fails unless `modulus` is `__P__`; field arithmetic is always mod p.
+fn check_modulus(modulus: &Expr) -> Result<(), CircuitError> {
+    if matches!(modulus, Expr::PrimeConst) {
+        Ok(())
+    } else {
+        Err(CircuitError::RuntimeError(
+            "only __P__ is supported as a modulus".to_string(),
+        ))
+    }
 }
 
 /// Returns true if the given value is "truthy" (not zero).

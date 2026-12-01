@@ -90,7 +90,7 @@ impl CompiledCircuit {
 
         for i in 0..ctx.witness.len() {
             if ctx.witness[i].is_none() {
-                let signal_name = ctx.circuit.signal_name(i)?;
+                let signal_name = ctx.circuit.signals[i].names.join(",");
                 return Err(CircuitError::SignalNotAssigned(signal_name));
             }
         }

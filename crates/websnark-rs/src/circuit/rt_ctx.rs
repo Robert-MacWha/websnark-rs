@@ -36,7 +36,6 @@ pub struct RTCtx<'a> {
     waiting: FxHashMap<usize, Vec<usize>>,
 
     templates: &'a FxHashMap<String, Function>,
-    #[allow(dead_code)]
     functions: &'a FxHashMap<String, Function>,
 }
 
@@ -157,11 +156,23 @@ impl<'a> RTCtx<'a> {
         )))
     }
 
-    #[allow(clippy::unused_self)]
-    pub fn call_function(&self, _name: &str, _args: &[Value]) -> Result<Value, CircuitError> {
-        Err(CircuitError::RuntimeError(
-            "call_function is not supported yet".to_string(),
-        ))
+    /// Calls function `name` in a fresh scope holding only its arguments.
+    pub fn call_function(&mut self, name: &str, args: &[Value]) -> Result<Value, Stop> {
+        let (Some(func), Some(def)) = (self.functions.get(name), self.circuit.functions.get(name))
+        else {
+            return Err(CircuitError::RuntimeError(format!("Function not defined: {name}")).into());
+        };
+        let first_scope = self.scopes.first().cloned().unwrap_or_default();
+        let params = def
+            .params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        let caller_scopes = std::mem::replace(&mut self.scopes, vec![first_scope, params]);
+        let result = execute_function(self, func);
+        self.scopes = caller_scopes;
+        result
     }
 
     /// Runs queued components until none are left.
@@ -254,7 +265,7 @@ impl<'a> RTCtx<'a> {
             return Ok(idx);
         }
         full.parse::<usize>()
-            .map_err(|e| CircuitError::RuntimeError(format!("Invalid signal index: {e}")))
+            .map_err(|_| CircuitError::RuntimeError(format!("Signal not found: {full}")))
     }
 
     fn get_signal_full(&self, full: &str) -> Result<Fr, Stop> {
