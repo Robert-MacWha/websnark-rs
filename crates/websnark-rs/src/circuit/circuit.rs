@@ -74,16 +74,11 @@ impl CompiledCircuit {
         let mut ctx = RTCtx::new(self);
         ctx.set_signal("one", vec![], Fr::from(1u64))?;
 
-        for (c, v) in ctx.not_init_signals.clone().iter().enumerate() {
-            if *v == 0 {
-                ctx.trigger_component(c)?;
-            }
-        }
-
         for (name, values) in input_signals {
             ctx.current_component = Some("main".to_string());
             iterate_selector(&mut ctx, &name, values, &mut Vec::new())?;
         }
+        ctx.run()?;
 
         for i in 0..ctx.circuit.n_inputs {
             let idx = ctx.circuit.input_idx(i)?;

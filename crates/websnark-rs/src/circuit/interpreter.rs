@@ -5,18 +5,18 @@ use crate::{
     circom::ast::{BinOpKind, Expr, Function, Stmt},
     circuit::{
         CircuitError, Value,
-        rt_ctx::RTCtx,
+        rt_ctx::{RTCtx, Stop},
         value::{bigint_to_fr, fr_to_bigint, fr_to_u32},
     },
 };
 
 /// Executes a function and returns its return value, or zero if it doesn't return anything.
-pub fn execute_function(ctx: &mut RTCtx, func: &Function) -> Result<Value, CircuitError> {
+pub fn execute_function(ctx: &mut RTCtx, func: &Function) -> Result<Value, Stop> {
     Ok(execute_block(ctx, &func.body)?.unwrap_or(Value::Fr(Fr::ZERO)))
 }
 
 /// Executes a block of statements and returns the value of the first return statement, if any.
-fn execute_block(ctx: &mut RTCtx, stmts: &[Stmt]) -> Result<Option<Value>, CircuitError> {
+fn execute_block(ctx: &mut RTCtx, stmts: &[Stmt]) -> Result<Option<Value>, Stop> {
     for s in stmts {
         if let Some(v) = execute_stmt(ctx, s)? {
             return Ok(Some(v));
@@ -26,7 +26,7 @@ fn execute_block(ctx: &mut RTCtx, stmts: &[Stmt]) -> Result<Option<Value>, Circu
 }
 
 /// Executes a statement, returning its return value if it has one, or None otherwise.
-fn execute_stmt(ctx: &mut RTCtx, stmt: &Stmt) -> Result<Option<Value>, CircuitError> {
+fn execute_stmt(ctx: &mut RTCtx, stmt: &Stmt) -> Result<Option<Value>, Stop> {
     match stmt {
         Stmt::Block(statements) => execute_block(ctx, statements),
         Stmt::Expr(expr) => {
@@ -53,7 +53,7 @@ fn execute_stmt(ctx: &mut RTCtx, stmt: &Stmt) -> Result<Option<Value>, CircuitEr
 }
 
 /// Evaluates a polymorphic `Expr` to a `Value`.
-fn execute_expr(ctx: &mut RTCtx, expr: &Expr) -> Result<Value, CircuitError> {
+fn execute_expr(ctx: &mut RTCtx, expr: &Expr) -> Result<Value, Stop> {
     match expr {
         Expr::ArrayLit(arr) => Ok(Value::Array(execute_exprs(ctx, arr)?)),
         Expr::GetVar(name, sels) => execute_get_var(ctx, name, sels),
@@ -74,13 +74,13 @@ fn execute_expr(ctx: &mut RTCtx, expr: &Expr) -> Result<Value, CircuitError> {
 /// expression is scalar, we can avoid constructing `Value` and the associated overhead.
 ///
 /// Falls back to `execute_expr` for non-scalar expressions.
-fn execute_scalar_expr(ctx: &mut RTCtx, expr: &Expr) -> Result<Fr, CircuitError> {
+fn execute_scalar_expr(ctx: &mut RTCtx, expr: &Expr) -> Result<Fr, Stop> {
     match expr {
         Expr::NumberLit(fr) => Ok(*fr),
         //? p == 0 (mod p), which is correct for Fr-native ops.
         Expr::PrimeConst => Ok(Fr::ZERO),
         //? MASK > prime, so it can't be represented as an Fr; only valid as And's rhs (below).
-        Expr::MaskConst => Err(mask_const_error()),
+        Expr::MaskConst => Err(mask_const_error().into()),
         Expr::GetSignal(name, sels) => execute_get_signal(ctx, name, sels),
         Expr::GetPin(component_name, component_sels, signal_name, signal_sels) => execute_get_pin(
             ctx,
@@ -131,10 +131,10 @@ fn execute_scalar_expr(ctx: &mut RTCtx, expr: &Expr) -> Result<Fr, CircuitError>
 //? stack frames of the recursive `execute_*` dispatchers.
 
 #[inline(never)]
-fn execute_assert(ctx: &mut RTCtx, lhs: &Expr, rhs: &Expr, loc: &str) -> Result<(), CircuitError> {
+fn execute_assert(ctx: &mut RTCtx, lhs: &Expr, rhs: &Expr, loc: &str) -> Result<(), Stop> {
     let a = execute_scalar_expr(ctx, lhs)?;
     let b = execute_scalar_expr(ctx, rhs)?;
-    ctx.assert_eq(&a, &b, loc)
+    Ok(ctx.assert_eq(&a, &b, loc)?)
 }
 
 #[inline(never)]
@@ -143,7 +143,7 @@ fn execute_if(
     cond: &Expr,
     then: &Stmt,
     else_: Option<&Stmt>,
-) -> Result<Option<Value>, CircuitError> {
+) -> Result<Option<Value>, Stop> {
     if is_truthy(execute_scalar_expr(ctx, cond)?) {
         execute_stmt(ctx, then)
     } else if let Some(else_) = else_ {
@@ -154,7 +154,7 @@ fn execute_if(
 }
 
 #[inline(never)]
-fn execute_while(ctx: &mut RTCtx, cond: &Expr, body: &Stmt) -> Result<Option<Value>, CircuitError> {
+fn execute_while(ctx: &mut RTCtx, cond: &Expr, body: &Stmt) -> Result<Option<Value>, Stop> {
     while is_truthy(execute_scalar_expr(ctx, cond)?) {
         if let Some(v) = execute_stmt(ctx, body)? {
             return Ok(Some(v));
@@ -170,7 +170,7 @@ fn execute_for(
     cond: &Expr,
     update: &Expr,
     body: &Stmt,
-) -> Result<Option<Value>, CircuitError> {
+) -> Result<Option<Value>, Stop> {
     execute_expr(ctx, init)?;
     while is_truthy(execute_scalar_expr(ctx, cond)?) {
         if let Some(v) = execute_stmt(ctx, body)? {
@@ -182,9 +182,9 @@ fn execute_for(
 }
 
 #[inline(never)]
-fn execute_get_var(ctx: &mut RTCtx, name: &str, sels: &[Expr]) -> Result<Value, CircuitError> {
+fn execute_get_var(ctx: &mut RTCtx, name: &str, sels: &[Expr]) -> Result<Value, Stop> {
     let sels = execute_selectors(ctx, sels)?;
-    ctx.get_var(name, &sels)
+    Ok(ctx.get_var(name, &sels)?)
 }
 
 #[inline(never)]
@@ -193,7 +193,7 @@ fn execute_set_var(
     name: &str,
     sels: &[Expr],
     value: &Expr,
-) -> Result<Value, CircuitError> {
+) -> Result<Value, Stop> {
     let sels = execute_selectors(ctx, sels)?;
     let value = execute_expr(ctx, value)?;
     ctx.set_var(name, &sels, value.clone())?;
@@ -201,13 +201,9 @@ fn execute_set_var(
 }
 
 #[inline(never)]
-fn execute_call_function(
-    ctx: &mut RTCtx,
-    name: &str,
-    args: &[Expr],
-) -> Result<Value, CircuitError> {
+fn execute_call_function(ctx: &mut RTCtx, name: &str, args: &[Expr]) -> Result<Value, Stop> {
     let args = execute_exprs(ctx, args)?;
-    ctx.call_function(name, &args)
+    Ok(ctx.call_function(name, &args)?)
 }
 
 #[inline(never)]
@@ -216,7 +212,7 @@ fn mask_const_error() -> CircuitError {
 }
 
 #[inline(never)]
-fn execute_get_signal(ctx: &mut RTCtx, name: &str, sels: &[Expr]) -> Result<Fr, CircuitError> {
+fn execute_get_signal(ctx: &mut RTCtx, name: &str, sels: &[Expr]) -> Result<Fr, Stop> {
     let sels = execute_selectors(ctx, sels)?;
     ctx.get_signal(name, sels)
 }
@@ -228,7 +224,7 @@ fn execute_get_pin(
     component_sels: &[Expr],
     signal_name: &str,
     signal_sels: &[Expr],
-) -> Result<Fr, CircuitError> {
+) -> Result<Fr, Stop> {
     let component_sels = execute_selectors(ctx, component_sels)?;
     let signal_sels = execute_selectors(ctx, signal_sels)?;
     ctx.get_pin(component_name, component_sels, signal_name, signal_sels)
@@ -240,7 +236,7 @@ fn execute_set_signal(
     name: &str,
     sels: &[Expr],
     value: &Expr,
-) -> Result<Fr, CircuitError> {
+) -> Result<Fr, Stop> {
     let sels = execute_selectors(ctx, sels)?;
     let value = execute_scalar_expr(ctx, value)?;
     ctx.set_signal(name, sels, value)?;
@@ -255,7 +251,7 @@ fn execute_set_pin(
     signal_name: &str,
     signal_sels: &[Expr],
     value: &Expr,
-) -> Result<Fr, CircuitError> {
+) -> Result<Fr, Stop> {
     let component_sels = execute_selectors(ctx, component_sels)?;
     let signal_sels = execute_selectors(ctx, signal_sels)?;
     let value = execute_scalar_expr(ctx, value)?;
@@ -270,12 +266,7 @@ fn execute_set_pin(
 }
 
 #[inline(never)]
-fn execute_binop(
-    ctx: &mut RTCtx,
-    op: BinOpKind,
-    lhs: &Expr,
-    rhs: &Expr,
-) -> Result<Fr, CircuitError> {
+fn execute_binop(ctx: &mut RTCtx, op: BinOpKind, lhs: &Expr, rhs: &Expr) -> Result<Fr, Stop> {
     let lhs = execute_scalar_expr(ctx, lhs)?;
     let rhs = execute_scalar_expr(ctx, rhs)?;
 
@@ -312,19 +303,14 @@ fn execute_binop(
 }
 
 #[inline(never)]
-fn execute_inverse(ctx: &mut RTCtx, base: &Expr, modulos: &Expr) -> Result<Fr, CircuitError> {
+fn execute_inverse(ctx: &mut RTCtx, base: &Expr, modulos: &Expr) -> Result<Fr, Stop> {
     debug_assert!(matches!(modulos, Expr::PrimeConst));
     let base = execute_scalar_expr(ctx, base)?;
-    base.inverse().ok_or(CircuitError::InvalidInverse)
+    Ok(base.inverse().ok_or(CircuitError::InvalidInverse)?)
 }
 
 #[inline(never)]
-fn execute_mod_pow(
-    ctx: &mut RTCtx,
-    base: &Expr,
-    exp: &Expr,
-    modulos: &Expr,
-) -> Result<Fr, CircuitError> {
+fn execute_mod_pow(ctx: &mut RTCtx, base: &Expr, exp: &Expr, modulos: &Expr) -> Result<Fr, Stop> {
     debug_assert!(matches!(modulos, Expr::PrimeConst));
     let base = execute_scalar_expr(ctx, base)?;
     let exp = fr_to_u32(execute_scalar_expr(ctx, exp)?)?;
@@ -332,7 +318,7 @@ fn execute_mod_pow(
 }
 
 #[inline(never)]
-fn execute_logical_or(ctx: &mut RTCtx, lhs: &Expr, rhs: &Expr) -> Result<Fr, CircuitError> {
+fn execute_logical_or(ctx: &mut RTCtx, lhs: &Expr, rhs: &Expr) -> Result<Fr, Stop> {
     let lhs = execute_scalar_expr(ctx, lhs)?;
     if is_truthy(lhs) {
         return Ok(lhs);
@@ -341,12 +327,12 @@ fn execute_logical_or(ctx: &mut RTCtx, lhs: &Expr, rhs: &Expr) -> Result<Fr, Cir
 }
 
 #[inline(never)]
-fn execute_expr_as_scalar(ctx: &mut RTCtx, expr: &Expr) -> Result<Fr, CircuitError> {
+fn execute_expr_as_scalar(ctx: &mut RTCtx, expr: &Expr) -> Result<Fr, Stop> {
     Ok(execute_expr(ctx, expr)?.into_fr()?)
 }
 
 /// Executes a list of expressions and returns their results.
-fn execute_exprs(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<Value>, CircuitError> {
+fn execute_exprs(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<Value>, Stop> {
     let mut res = Vec::with_capacity(exprs.len());
     for expr in exprs {
         res.push(execute_expr(ctx, expr)?);
@@ -355,7 +341,7 @@ fn execute_exprs(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<Value>, CircuitE
 }
 
 /// Executes a list of selector/index expressions (always scalar in circom).
-fn execute_selectors(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<u32>, CircuitError> {
+fn execute_selectors(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<u32>, Stop> {
     let mut res = Vec::with_capacity(exprs.len());
     for expr in exprs {
         res.push(fr_to_u32(execute_scalar_expr(ctx, expr)?)?);

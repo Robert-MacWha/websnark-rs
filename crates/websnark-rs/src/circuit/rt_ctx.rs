@@ -18,6 +18,10 @@ use crate::{
 ///
 /// Manages the circuit, current witness values, variable scopes, and component
 /// triggering logic.  Based on snarkjs's `src/calculateWitness.js::RTCtx` class.
+///
+/// Unlike snarkjs, setting a signal doesn't run the components it completes
+/// right away. They are queued and run one at a time by [`RTCtx::run`], so
+/// deep chains of components don't nest on the stack.
 pub struct RTCtx<'a> {
     pub circuit: &'a Circuit,
     pub witness: Vec<Option<Fr>>,
@@ -26,9 +30,21 @@ pub struct RTCtx<'a> {
 
     scopes: Vec<FxHashMap<String, Value>>,
 
+    /// Components ready to run.
+    ready: Vec<usize>,
+    /// Components waiting for each unset signal.
+    waiting: FxHashMap<usize, Vec<usize>>,
+
     templates: &'a FxHashMap<String, Function>,
     #[allow(dead_code)]
     functions: &'a FxHashMap<String, Function>,
+}
+
+/// Why a component's run stopped early.
+pub enum Stop {
+    /// The run read this unset signal.
+    Blocked(usize),
+    Error(CircuitError),
 }
 
 /// The caller's scope, saved while a triggered component executes.
@@ -42,10 +58,13 @@ impl<'a> RTCtx<'a> {
         let circuit = &compiled.circuit;
         let n_signals = circuit.n_signals;
         #[allow(clippy::cast_possible_wrap)]
-        let not_init_signals = circuit
+        let not_init_signals: Vec<i64> = circuit
             .components
             .iter()
             .map(|c| c.input_signals as i64)
+            .collect();
+        let ready = (0..not_init_signals.len())
+            .filter(|&c| not_init_signals[c] == 0)
             .collect();
 
         Self {
@@ -54,6 +73,8 @@ impl<'a> RTCtx<'a> {
             not_init_signals,
             current_component: None,
             scopes: vec![FxHashMap::default()],
+            ready,
+            waiting: FxHashMap::default(),
             templates: &compiled.templates,
             functions: &compiled.functions,
         }
@@ -69,7 +90,7 @@ impl<'a> RTCtx<'a> {
         self.set_signal_full(&full, value)
     }
 
-    pub fn get_signal(&self, name: &str, selectors: Vec<u32>) -> Result<Fr, CircuitError> {
+    pub fn get_signal(&self, name: &str, selectors: Vec<u32>) -> Result<Fr, Stop> {
         let full = self.build_signal_name(name, selectors)?;
         self.get_signal_full(&full)
     }
@@ -92,7 +113,7 @@ impl<'a> RTCtx<'a> {
         component_sels: Vec<u32>,
         signal_name: &str,
         signal_sels: Vec<u32>,
-    ) -> Result<Fr, CircuitError> {
+    ) -> Result<Fr, Stop> {
         let full = self.build_pin_name(component_name, component_sels, signal_name, signal_sels)?;
         self.get_signal_full(&full)
     }
@@ -143,21 +164,34 @@ impl<'a> RTCtx<'a> {
         ))
     }
 
-    pub fn trigger_component(&mut self, c: usize) -> Result<(), CircuitError> {
-        let (func, saved) = self.enter_component(c)?;
-        execute_function(self, func)?;
-        self.exit_component(c, saved);
+    /// Runs queued components until none are left.
+    ///
+    /// A component that reads a signal that isn't set yet stops, and runs
+    /// again from the start once that signal is set. Re-running is safe: a
+    /// component's only effects are setting signals, to the same values each
+    /// time, and queueing other components.
+    pub fn run(&mut self) -> Result<(), CircuitError> {
+        while let Some(c) = self.ready.pop() {
+            match self.trigger_component(c) {
+                Ok(()) => {}
+                Err(Stop::Blocked(s)) => self.waiting.entry(s).or_default().push(c),
+                Err(Stop::Error(e)) => return Err(e),
+            }
+        }
         Ok(())
+    }
+
+    pub fn trigger_component(&mut self, c: usize) -> Result<(), Stop> {
+        let (func, saved) = self.enter_component(c)?;
+        let result = execute_function(self, func);
+        self.exit_component(c, saved);
+        result.map(|_| ())
     }
 
     /// Enters component `c`'s scope, returning its template and the caller's
     /// scope to pass to `exit_component`.
-    //? Kept out of line so its locals don't add to `trigger_component`'s stack
-    //? frame, which is on the stack once per level of component nesting.
-    #[inline(never)]
     fn enter_component(&mut self, c: usize) -> Result<(&'a Function, SavedScope), CircuitError> {
         debug!("component triggered: {}", self.circuit.components[c].name);
-        self.not_init_signals[c] -= 1;
 
         let component = &self.circuit.components[c];
         let func = self.templates.get(&component.template).ok_or_else(|| {
@@ -178,7 +212,6 @@ impl<'a> RTCtx<'a> {
     }
 
     /// Restores the caller's scope after component `c` finishes.
-    #[inline(never)]
     fn exit_component(&mut self, c: usize, saved: SavedScope) {
         self.scopes = saved.scopes;
         self.current_component = saved.component;
@@ -224,38 +257,30 @@ impl<'a> RTCtx<'a> {
             .map_err(|e| CircuitError::RuntimeError(format!("Invalid signal index: {e}")))
     }
 
-    fn get_signal_full(&self, full: &str) -> Result<Fr, CircuitError> {
+    fn get_signal_full(&self, full: &str) -> Result<Fr, Stop> {
         // tracing::trace!("get {full}");
         let s_id = self.signal_idx(full)?;
-        self.witness[s_id].ok_or_else(|| CircuitError::SignalNotAssigned(full.to_string()))
+        self.witness[s_id].ok_or(Stop::Blocked(s_id))
     }
 
     fn set_signal_full(&mut self, full: &str, value: Fr) -> Result<(), CircuitError> {
-        let trigs = self.assign_signal(full, value)?;
-        for c in trigs {
-            if self.not_init_signals[c] == 0 {
-                self.trigger_component(c)?;
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Writes a signal value, returning the components it may trigger.
-    #[inline(never)]
-    fn assign_signal(&mut self, full: &str, value: Fr) -> Result<Vec<usize>, CircuitError> {
         // tracing::trace!("set {full} = {value}");
         let s_id = self.signal_idx(full)?;
         let first_init = self.witness[s_id].is_none();
         self.witness[s_id] = Some(value);
 
-        let trigs = self.circuit.signals[s_id].trigger_components.clone();
         if first_init {
-            for &c in &trigs {
+            for &c in &self.circuit.signals[s_id].trigger_components {
                 self.not_init_signals[c] -= 1;
+                if self.not_init_signals[c] == 0 {
+                    self.ready.push(c);
+                }
+            }
+            if let Some(waiting) = self.waiting.remove(&s_id) {
+                self.ready.extend(waiting);
             }
         }
-        Ok(trigs)
+        Ok(())
     }
 
     #[allow(clippy::unused_self)]
@@ -268,6 +293,12 @@ impl<'a> RTCtx<'a> {
             ));
         }
         Ok(())
+    }
+}
+
+impl<E: Into<CircuitError>> From<E> for Stop {
+    fn from(e: E) -> Self {
+        Stop::Error(e.into())
     }
 }
 
@@ -364,7 +395,7 @@ mod tests {
         let mut ctx = RTCtx::new(&c);
 
         ctx.set_signal("one", vec![], Fr::from(1u64)).unwrap();
-        assert_eq!(ctx.get_signal("one", vec![]).unwrap(), Fr::from(1u64));
+        assert_eq!(ctx.get_signal("one", vec![]).ok(), Some(Fr::from(1u64)));
     }
 
     #[test]
