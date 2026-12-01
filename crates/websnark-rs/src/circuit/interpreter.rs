@@ -283,10 +283,10 @@ fn execute_binop(ctx: &mut RTCtx, op: BinOpKind, lhs: &Expr, rhs: &Expr) -> Resu
             let rhs = fr_to_bigint(rhs);
             Ok(bigint_to_fr(&(lhs / rhs)))
         }
-        BinOpKind::Eq => Ok(Fr::from(u64::from(lhs == rhs))),
-        BinOpKind::Neq => Ok(Fr::from(u64::from(lhs != rhs))),
-        BinOpKind::Lt => Ok(Fr::from(u64::from(less_than(ctx, lhs, rhs)))),
-        BinOpKind::Gt => Ok(Fr::from(u64::from(less_than(ctx, rhs, lhs)))),
+        BinOpKind::Eq => Ok(bool_to_fr(lhs == rhs)),
+        BinOpKind::Neq => Ok(bool_to_fr(lhs != rhs)),
+        BinOpKind::Lt => Ok(bool_to_fr(less_than(ctx, lhs, rhs))),
+        BinOpKind::Gt => Ok(bool_to_fr(less_than(ctx, rhs, lhs))),
         BinOpKind::And => {
             let lhs = fr_to_bigint(lhs);
             let rhs = fr_to_bigint(rhs);
@@ -373,6 +373,12 @@ fn less_than(ctx: &mut RTCtx, a: Fr, b: Fr) -> bool {
         (Some(a), Some(b)) => a < b,
         _ => a < b,
     }
+}
+
+/// Converts a comparison result to 0 or 1 without a Montgomery
+/// multiplication.
+fn bool_to_fr(b: bool) -> Fr {
+    if b { Fr::ONE } else { Fr::ZERO }
 }
 
 /// Returns true if the given value is "truthy" (not zero).
