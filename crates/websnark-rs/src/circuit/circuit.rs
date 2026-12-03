@@ -224,4 +224,90 @@ mod tests {
         let witness = circuit.compile().unwrap().witness(input_signals).unwrap();
         assert_eq!(witness, expected_witness);
     }
+
+    /// A circuit with one component, `main`, with input `main.in` (witness
+    /// index 1) and output `main.out` (index 2).
+    fn single(template: &str, functions: &serde_json::Value) -> Circuit {
+        serde_json::from_value(serde_json::json!({
+            "nPubInputs": 1, "nPrvInputs": 0, "nInputs": 1, "nOutputs": 0,
+            "nVars": 3, "nSignals": 3, "nConstants": 0,
+            "signalName2Idx": {"one": 0, "main.in": 1, "main.out": 2},
+            "componentName2Idx": {"main": 0},
+            "signals": [
+                {"names": ["one"], "triggerComponents": []},
+                {"names": ["main.in"], "triggerComponents": [0]},
+                {"names": ["main.out"], "triggerComponents": []},
+            ],
+            "components": [{"name": "main", "params": {}, "template": "Main", "inputSignals": 1}],
+            "templates": {"Main": template},
+            "functions": functions,
+        }))
+        .unwrap()
+    }
+
+    fn run(circuit: &Circuit, input: u64) -> Result<Witness, CircuitError> {
+        let inputs = HashMap::from([("in".to_string(), Value::from(input))]);
+        circuit.compile()?.witness(inputs)
+    }
+
+    /// Runs `template` with input 0 and returns the error message.
+    fn error_of(template: &str) -> String {
+        let circuit = single(template, &serde_json::json!({}));
+        run(&circuit, 0).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn recursive_functions_run() {
+        let sum = r#"function(ctx) {
+            if (bigInt(ctx.getVar("n",[])).eq(bigInt(0))) {
+                return 0;;
+            }
+            return bigInt(ctx.getVar("n",[])).add(bigInt(ctx.callFunction("sum", [
+                bigInt(ctx.getVar("n",[])).add(__P__).sub(bigInt(1)).mod(__P__)
+            ]))).mod(__P__);;
+        }"#;
+        let circuit = single(
+            r#"function(ctx) { ctx.setSignal("out", [], ctx.callFunction("sum", [ctx.getSignal("in", [])])); }"#,
+            &serde_json::json!({"sum": {"params": ["n"], "func": sum}}),
+        );
+        assert_eq!(run(&circuit, 100).unwrap()[2], Fr::from(5050u64));
+    }
+
+    #[test]
+    fn division_by_zero_fails() {
+        let err = error_of(
+            r#"function(ctx) { ctx.setSignal("out", [], bigInt(1).div(bigInt(ctx.getSignal("in", [])))); }"#,
+        );
+        assert!(err.contains("division by zero"), "{err}");
+    }
+
+    #[test]
+    fn modulus_other_than_p_fails() {
+        let err = error_of(r#"function(ctx) { ctx.setSignal("out", [], bigInt(2).mod(7)); }"#);
+        assert!(err.contains("modulus"), "{err}");
+    }
+
+    #[test]
+    fn calling_unknown_function_fails() {
+        let err =
+            error_of(r#"function(ctx) { ctx.setSignal("out", [], ctx.callFunction("f", [])); }"#);
+        assert!(err.contains("Function not defined: f"), "{err}");
+    }
+
+    #[test]
+    fn unset_signal_fails() {
+        let err = error_of("function(ctx) { }");
+        assert!(err.contains("main.out"), "{err}");
+    }
+
+    #[test]
+    fn missing_template_fails_to_compile() {
+        let mut circuit = single("function(ctx) { }", &serde_json::json!({}));
+        circuit.templates.clear();
+        let err = circuit.compile().unwrap_err();
+        assert!(
+            matches!(err, CircuitError::TemplateNotDefined { .. }),
+            "{err}"
+        );
+    }
 }
