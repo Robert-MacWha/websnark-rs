@@ -26,7 +26,7 @@ let (proof, pub_signals) = prove(&pk, &witness, Fr::ZERO, Fr::ZERO).unwrap();
 
 ## How it works
 
-Circom V1 produces JSON artifacts for the circuit, proving key, and verification key. Unlike Circom V2, these circuit artifacts include JS code for witness generation that needs to be `eval`ed in JS at runtime. websnark-rs includes a Rust interpreter for this JS code, allowing it to generate witnesses directly without needing to run a separate process or embed a JS engine. Components run one at a time from a queue rather than calling into each other, so deeply nested circuits don't overflow the stack.
+Circom V1 produces JSON artifacts for the circuit, proving key, and verification key. Unlike Circom V2, these circuit artifacts include JS code for witness generation that needs to be `eval`ed in JS at runtime. websnark-rs includes a Rust interpreter for this JS code, allowing it to generate witnesses directly without needing to run a separate process or embed a JS engine.
 
 Compared to snarkjs, websnark-rs is significantly faster for both witness and proof generation. The below benchmarks were run against the tornadocash withdraw circuit on a Ryzen 5 3600 CPU.
 
