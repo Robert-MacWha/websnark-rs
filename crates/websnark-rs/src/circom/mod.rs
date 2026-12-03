@@ -53,12 +53,8 @@ mod tests {
         }
     }
 
-    fn body(src: &str) -> Result<Vec<ast::Stmt>, ParseError> {
-        parse_function(&format!("function(ctx) {{ {src} }}")).map(|f| f.body)
-    }
-
     #[test]
     fn rejects_non_numeric_strings() {
-        assert!(body("\"abc\";").is_err());
+        assert!(parse_function(r#"function(ctx) { "abc"; }"#).is_err());
     }
 }
