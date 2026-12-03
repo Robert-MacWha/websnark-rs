@@ -3,23 +3,22 @@
 #[allow(clippy::module_inception)]
 mod circuit;
 mod interpreter;
+mod layout;
 mod rt_ctx;
 pub(crate) mod value;
 mod witness;
 
-pub use circuit::Circuit;
+pub use circuit::{Circuit, CompiledCircuit};
 pub use value::{Value, ValueError};
 pub use witness::Witness;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CircuitError {
-    #[error("parse error in function {function}: {source}")]
-    ParseError {
-        #[source]
-        source: crate::circom::ParseError,
-        function: String,
-    },
+    #[error(transparent)]
+    ParseError(#[from] crate::circom::ParseError),
+    #[error("template {template} not defined for component {component}")]
+    TemplateNotDefined { template: String, component: String },
     #[error("value error: {0}")]
     ValueError(#[from] crate::circuit::value::ValueError),
     #[error("assertion failed: {0} != {1}: {2}")]

@@ -8,7 +8,7 @@ ark-ec = "0.6.0"
 ark-ff = "0.6.0"
 ark-poly = "0.6.0"
 ark-std = "0.6.0"
-lalrpop-util = "0.23.1"
+lalrpop-util = { version = "0.23.1", default-features = false }
 num-bigint = "0.4.6"
 num-traits = "0.2.19"
 postcard = "1.1.3"

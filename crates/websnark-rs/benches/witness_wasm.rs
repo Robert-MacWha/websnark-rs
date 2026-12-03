@@ -39,6 +39,7 @@ fn bench_witness(c: &mut Criterion) {
     let input: HashMap<String, Value> =
         serde_json::from_slice(INPUT_BYTES).expect("parse input signals");
 
+    let compiled = circuit.compile().expect("compile");
     c.bench_function("witness", |b| {
         b.iter_custom(|iters| {
             let mut total = std::time::Duration::ZERO;
@@ -47,7 +48,7 @@ fn bench_witness(c: &mut Criterion) {
                 let input = input.clone();
 
                 let start = Instant::now();
-                circuit.witness(black_box(input)).unwrap();
+                compiled.witness(black_box(input)).unwrap();
                 total += start.elapsed();
             }
 

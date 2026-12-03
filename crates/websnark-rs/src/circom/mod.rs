@@ -1,9 +1,8 @@
-//! Parses and executes `CircomV1` function definitions.
+//! Parses `CircomV1` function definitions.
 //!
 //! `CircomV1` witness generation involves snarkJS `exec`-ing runtime Javascript
-//! code from the witness.json files. This module provides a Rust implementation
-//! that parses and interprets the function definitions, allowing us to generate
-//! witnesses without any JS engines.
+//! code from the witness.json files. This module parses that code into an
+//! [`ast`], which [`crate::circuit`] compiles and runs without a JS engine.
 
 lalrpop_util::lalrpop_mod!(
     #[allow(clippy::all, clippy::pedantic, clippy::unwrap_used)]
@@ -11,6 +10,7 @@ lalrpop_util::lalrpop_mod!(
     "circom/grammer.rs"
 );
 pub mod ast;
+mod lexer;
 
 #[derive(thiserror::Error, Debug)]
 #[error("parse error: {0}")]
@@ -22,12 +22,9 @@ pub fn parse_function(input: &str) -> Result<ast::Function, ParseError> {
     // snarkjs (`@tornado/snarkjs/src/circuit.js`) emits `return foo();;` with a
     // double semicolon after returns.
     let input = input.replace(";;", ";");
-    grammer::FunctionParser::new().parse(&input).map_err(|e| {
-        ParseError(Box::new(
-            e.map_token(|t| t.to_string())
-                .map_error(std::string::ToString::to_string),
-        ))
-    })
+    grammer::FunctionParser::new()
+        .parse(lexer::lex(&input))
+        .map_err(|e| ParseError(Box::new(e.map_token(|t| t.to_string()))))
 }
 
 #[cfg(test)]
@@ -54,5 +51,10 @@ mod tests {
                 panic!("function {name}: {e}");
             }
         }
+    }
+
+    #[test]
+    fn rejects_non_numeric_strings() {
+        assert!(parse_function(r#"function(ctx) { "abc"; }"#).is_err());
     }
 }

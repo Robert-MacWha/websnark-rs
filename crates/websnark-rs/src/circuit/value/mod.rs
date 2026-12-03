@@ -104,14 +104,17 @@ pub fn fr_to_bigint(f: Fr) -> BigInt {
 }
 
 pub fn fr_to_u32(f: Fr) -> Result<u32, ValueError> {
-    f.into_bigint().as_ref()[0]
+    let limbs = f.into_bigint().0;
+    limbs[0]
         .to_u32()
+        .filter(|_| limbs[1..].iter().all(|&l| l == 0))
         .ok_or_else(|| ValueError::InvalidNumber(f.to_string()))
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use ark_ff::Field;
 
     #[test]
     fn test_fr_to_bigint() {
@@ -129,5 +132,9 @@ mod test {
 
         let f_large = Fr::from(u64::MAX);
         assert!(fr_to_u32(f_large).is_err());
+
+        // Low limb fits in a u32 but the value doesn't.
+        let f_wide = Fr::from(2u64).pow([64]) + Fr::from(5u64);
+        assert!(fr_to_u32(f_wide).is_err());
     }
 }

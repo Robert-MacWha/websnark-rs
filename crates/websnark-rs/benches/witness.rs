@@ -18,12 +18,16 @@ mod bench {
 
         let mut group = c.benchmark_group("witness");
         group.sample_size(20);
+        let compiled = circuit.compile().expect("compile");
         group.bench_function("withdraw", |b| {
             b.iter_batched(
                 || input_signals.clone(),
-                |input_signals| circuit.witness(black_box(input_signals)).expect("witness"),
+                |input_signals| compiled.witness(black_box(input_signals)).expect("witness"),
                 criterion::BatchSize::LargeInput,
             );
+        });
+        group.bench_function("compile", |b| {
+            b.iter(|| black_box(&circuit).compile().expect("compile"));
         });
         group.finish();
     }
