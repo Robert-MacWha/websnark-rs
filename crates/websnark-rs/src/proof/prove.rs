@@ -36,15 +36,24 @@ pub fn prove_random(
 /// Returns an error if the witness is invalid, or the proof cannot be generated.
 #[instrument(skip_all)]
 pub fn prove(pk: &ProvingKey, w: &Witness, r: Fr, s: Fr) -> Result<(Proof, Vec<Fr>), ProofError> {
-    let mut proof_a = G1Projective::msm_unchecked(&pk.a, w);
-    let mut proof_b_g1 = G1Projective::msm_unchecked(&pk.b_g1, w);
-    let mut proof_b_g2 = G2Projective::msm_unchecked(&pk.b_g2, w);
-
     let start = pk.n_public + 1;
-    let mut proof_c = G1Projective::msm_unchecked(&pk.c[start..pk.n_vars], &w[start..pk.n_vars]);
+    let msm_a = || G1Projective::msm_unchecked(&pk.a, w);
+    let msm_b_g1 = || G1Projective::msm_unchecked(&pk.b_g1, w);
+    let msm_b_g2 = || G2Projective::msm_unchecked(&pk.b_g2, w);
+    let msm_c = || G1Projective::msm_unchecked(&pk.c[start..pk.n_vars], &w[start..pk.n_vars]);
+    let msm_h = || calculate_h(pk, w).map(|h| G1Projective::msm_unchecked(&pk.h_exps, &h));
 
-    let h = calculate_h(pk, w)?;
-    let proof_c_h = G1Projective::msm_unchecked(&pk.h_exps, &h);
+    // The MSMs are independent. Running them concurrently keeps threads busy
+    // between arkworks' per-MSM parallel sections.
+    #[cfg(feature = "parallel")]
+    let ((mut proof_a, mut proof_b_g1), ((mut proof_b_g2, mut proof_c), proof_c_h)) = rayon::join(
+        || rayon::join(msm_a, msm_b_g1),
+        || rayon::join(|| rayon::join(msm_b_g2, msm_c), msm_h),
+    );
+    #[cfg(not(feature = "parallel"))]
+    let ((mut proof_a, mut proof_b_g1), ((mut proof_b_g2, mut proof_c), proof_c_h)) =
+        ((msm_a(), msm_b_g1()), ((msm_b_g2(), msm_c()), msm_h()));
+    let proof_c_h = proof_c_h?;
 
     // A = α + Σ wᵢAᵢ + r·δ
     proof_a += pk.vk_alpha_g1;
