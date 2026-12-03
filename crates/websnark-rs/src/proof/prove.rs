@@ -1,6 +1,6 @@
 use ark_bn254::{Fr, G1Projective, G2Projective};
 use ark_ec::{CurveGroup, VariableBaseMSM};
-use ark_ff::{AdditiveGroup, PrimeField};
+use ark_ff::{AdditiveGroup, Field, PrimeField};
 use ark_poly::{EvaluationDomain, Radix2EvaluationDomain};
 use rand::CryptoRng;
 use tracing::instrument;
@@ -36,15 +36,24 @@ pub fn prove_random(
 /// Returns an error if the witness is invalid, or the proof cannot be generated.
 #[instrument(skip_all)]
 pub fn prove(pk: &ProvingKey, w: &Witness, r: Fr, s: Fr) -> Result<(Proof, Vec<Fr>), ProofError> {
-    let mut proof_a = G1Projective::msm_unchecked(&pk.a, w);
-    let mut proof_b_g1 = G1Projective::msm_unchecked(&pk.b_g1, w);
-    let mut proof_b_g2 = G2Projective::msm_unchecked(&pk.b_g2, w);
-
     let start = pk.n_public + 1;
-    let mut proof_c = G1Projective::msm_unchecked(&pk.c[start..pk.n_vars], &w[start..pk.n_vars]);
+    let msm_a = || G1Projective::msm_unchecked(&pk.a, w);
+    let msm_b_g1 = || G1Projective::msm_unchecked(&pk.b_g1, w);
+    let msm_b_g2 = || G2Projective::msm_unchecked(&pk.b_g2, w);
+    let msm_c = || G1Projective::msm_unchecked(&pk.c[start..pk.n_vars], &w[start..pk.n_vars]);
+    let msm_h = || calculate_h(pk, w).map(|h| G1Projective::msm_unchecked(&pk.h_exps, &h));
 
-    let h = calculate_h(pk, w)?;
-    let proof_c_h = G1Projective::msm_unchecked(&pk.h_exps, &h);
+    // The MSMs are independent. Running them concurrently keeps threads busy
+    // between arkworks' per-MSM parallel sections.
+    #[cfg(feature = "parallel")]
+    let ((mut proof_a, mut proof_b_g1), ((mut proof_b_g2, mut proof_c), proof_c_h)) = rayon::join(
+        || rayon::join(msm_a, msm_b_g1),
+        || rayon::join(|| rayon::join(msm_b_g2, msm_c), msm_h),
+    );
+    #[cfg(not(feature = "parallel"))]
+    let ((mut proof_a, mut proof_b_g1), ((mut proof_b_g2, mut proof_c), proof_c_h)) =
+        ((msm_a(), msm_b_g1()), ((msm_b_g2(), msm_c()), msm_h()));
+    let proof_c_h = proof_c_h?;
 
     // A = α + Σ wᵢAᵢ + r·δ
     proof_a += pk.vk_alpha_g1;
@@ -77,22 +86,17 @@ pub fn prove(pk: &ProvingKey, w: &Witness, r: Fr, s: Fr) -> Result<(Proof, Vec<F
 
 // snarkjs/websnark proving keys order polsA/polsB around ω_7 (7^((R-1)/2^28)), not
 // ark-bn254's ω_5 — so the FFT runs over `FrSnarkjs` and we convert at the boundary.
+// Both fields share the modulus and Montgomery radix, so conversion is a limb copy.
 #[expect(clippy::similar_names)]
 fn calculate_h(pk: &ProvingKey, w: &[Fr]) -> Result<Vec<Fr>, ProofError> {
     let m = pk.domain_size;
 
-    let to_s = |x: Fr| FrSnarkjs::from_bigint(x.into_bigint());
-
     let mut pol_at = vec![FrSnarkjs::ZERO; m];
     let mut pol_bt = vec![FrSnarkjs::ZERO; m];
     for (i, w_i) in w.iter().enumerate().take(pk.n_vars) {
-        let w_i = to_s(*w_i).ok_or(ProofError::InvalidWitness(*w_i))?;
-        for (&j, coeff) in &pk.pols_a[i] {
-            pol_at[j] += w_i * to_s(*coeff).ok_or(ProofError::InvalidCoefficient)?;
-        }
-        for (&j, coeff) in &pk.pols_b[i] {
-            pol_bt[j] += w_i * to_s(*coeff).ok_or(ProofError::InvalidCoefficient)?;
-        }
+        let w_i = to_snarkjs(*w_i);
+        accumulate(&mut pol_at, &pk.pols_a[i], w_i)?;
+        accumulate(&mut pol_bt, &pk.pols_b[i], w_i)?;
     }
 
     let domain_m = Radix2EvaluationDomain::<FrSnarkjs>::new(m).ok_or(ProofError::InvalidDomain)?;
@@ -120,11 +124,37 @@ fn calculate_h(pk: &ProvingKey, w: &[Fr]) -> Result<Vec<Fr>, ProofError> {
 
     domain_2m.ifft_in_place(&mut pol_ab);
 
-    pol_ab
-        .split_off(m)
-        .into_iter()
-        .map(|x| Fr::from_bigint(x.into_bigint()).ok_or(ProofError::InvalidCoefficient))
-        .collect::<Result<_, ProofError>>()
+    Ok(pol_ab.split_off(m).into_iter().map(from_snarkjs).collect())
+}
+
+/// `pol[j] += w · coeff` for each `(j, coeff)` in `col`.
+fn accumulate(
+    pol: &mut [FrSnarkjs],
+    col: &std::collections::HashMap<usize, Fr>,
+    w: FrSnarkjs,
+) -> Result<(), ProofError> {
+    for (&j, &coeff) in col {
+        let slot = pol.get_mut(j).ok_or(ProofError::InvalidCoefficient)?;
+        // Most R1CS coefficients are ±1; skip the multiplication for those.
+        if coeff == Fr::NEG_ONE {
+            *slot -= w;
+        } else if coeff == Fr::ONE {
+            *slot += w;
+        } else {
+            *slot += w * to_snarkjs(coeff);
+        }
+    }
+    Ok(())
+}
+
+#[inline]
+fn to_snarkjs(x: Fr) -> FrSnarkjs {
+    FrSnarkjs::new_unchecked(x.0)
+}
+
+#[inline]
+fn from_snarkjs(x: FrSnarkjs) -> Fr {
+    Fr::new_unchecked(x.0)
 }
 
 #[cfg(test)]

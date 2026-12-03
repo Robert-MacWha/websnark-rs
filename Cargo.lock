@@ -2217,6 +2217,7 @@ dependencies = [
  "num-traits",
  "postcard",
  "rand 0.10.2",
+ "rayon",
  "rustc-hash",
  "serde",
  "serde_json",

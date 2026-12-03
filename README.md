@@ -35,7 +35,7 @@ Compared to snarkjs, websnark-rs is significantly faster for both witness and pr
 | library                                        | witness generation | proof generation |
 | ---------------------------------------------- | ------------------ | ---------------- |
 | websnark-rs (native)                           | 55 ms              | 1200 ms          |
-| websnark-rs (native +parallel)                 | 55 ms              | 300 ms           |
+| websnark-rs (native +parallel)                 | 55 ms              | 267 ms           |
 | websnark-rs (wasm32-unknown-unknown)           | 84 ms              | 4600 ms          |
 | websnark-rs (wasm32-unknown-unknown +parallel) | 84 ms              | 1500 ms          |
 | snarkjs 0.1.20 (nodejs 14)                     | 620 ms             | 3500 ms          |
