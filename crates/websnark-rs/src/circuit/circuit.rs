@@ -118,22 +118,22 @@ impl Circuit {
         let templates = self
             .templates
             .iter()
-            .map(|(name, src)| Ok((name.clone(), parse(name, src)?)))
+            .map(|(name, src)| Ok((name.clone(), parse_function(src)?)))
             .collect::<Result<FxHashMap<_, _>, CircuitError>>()?;
         let functions = self
             .functions
             .iter()
-            .map(|(name, f)| Ok((name.clone(), parse(name, &f.func)?)))
+            .map(|(name, f)| Ok((name.clone(), parse_function(&f.func)?)))
             .collect::<Result<_, CircuitError>>()?;
         if let Some(c) = self
             .components
             .iter()
             .find(|c| !templates.contains_key(&c.template))
         {
-            return Err(CircuitError::RuntimeError(format!(
-                "Template not defined: {} for component {}",
-                c.template, c.name
-            )));
+            return Err(CircuitError::TemplateNotDefined {
+                template: c.template.clone(),
+                component: c.name.clone(),
+            });
         }
         Ok(CompiledCircuit {
             circuit: self.clone(),
@@ -162,13 +162,6 @@ impl Circuit {
         let idx = self.input_idx(i)?;
         Ok(self.signals[idx].names.join(","))
     }
-}
-
-fn parse(name: &str, src: &str) -> Result<ast::Function, CircuitError> {
-    parse_function(src).map_err(|source| CircuitError::ParseError {
-        source,
-        function: name.to_string(),
-    })
 }
 
 fn iterate_selector(

@@ -360,7 +360,7 @@ fn missing_template_fails_to_compile() {
         json!([{"name": "main.z", "params": {}, "template": "Missing", "inputSignals": 1}]);
     let err = copy_inputs(&["b"], &components).compile().unwrap_err();
     assert!(
-        err.to_string().contains("Template not defined: Missing"),
+        err.to_string().contains("template Missing not defined"),
         "{err}"
     );
 }

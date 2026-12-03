@@ -223,10 +223,10 @@ impl<'a> RTCtx<'a> {
 
         let component = &self.circuit.components[c];
         let func = self.templates.get(&component.template).ok_or_else(|| {
-            CircuitError::RuntimeError(format!(
-                "Template not defined: {} for component {}",
-                component.template, component.name
-            ))
+            CircuitError::TemplateNotDefined {
+                template: component.template.clone(),
+                component: component.name.clone(),
+            }
         })?;
 
         // Push new scope for this component
