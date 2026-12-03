@@ -106,7 +106,7 @@ fn execute_scalar_expr(ctx: &mut RTCtx, expr: &Expr) -> Result<Fr, Stop> {
             lhs,
             rhs,
         } => {
-            check_modulus(rhs)?;
+            ensure_prime_const(rhs)?;
             execute_scalar_expr(ctx, lhs)
         }
         //? MASK == 2^254 - 1 and every valid Fr value is < prime < 2^254, so this is a no-op.
@@ -307,14 +307,14 @@ fn execute_binop(ctx: &mut RTCtx, op: BinOpKind, lhs: &Expr, rhs: &Expr) -> Resu
 
 #[inline(never)]
 fn execute_inverse(ctx: &mut RTCtx, base: &Expr, modulos: &Expr) -> Result<Fr, Stop> {
-    check_modulus(modulos)?;
+    ensure_prime_const(modulos)?;
     let base = execute_scalar_expr(ctx, base)?;
     Ok(ctx.inverse(base)?)
 }
 
 #[inline(never)]
 fn execute_mod_pow(ctx: &mut RTCtx, base: &Expr, exp: &Expr, modulos: &Expr) -> Result<Fr, Stop> {
-    check_modulus(modulos)?;
+    ensure_prime_const(modulos)?;
     let base = execute_scalar_expr(ctx, base)?;
     let exp = fr_to_u32(execute_scalar_expr(ctx, exp)?)?;
     Ok(base.pow([u64::from(exp)]))
@@ -356,8 +356,8 @@ fn execute_selectors(ctx: &mut RTCtx, exprs: &[Expr]) -> Result<Vec<u32>, Stop> 
     Ok(res)
 }
 
-/// Fails unless `modulus` is `__P__`; field arithmetic is always mod p.
-fn check_modulus(modulus: &Expr) -> Result<(), CircuitError> {
+/// Fails unless `modulus` is the field's prime constant.
+fn ensure_prime_const(modulus: &Expr) -> Result<(), CircuitError> {
     if matches!(modulus, Expr::PrimeConst) {
         Ok(())
     } else {

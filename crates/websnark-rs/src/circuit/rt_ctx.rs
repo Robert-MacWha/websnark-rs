@@ -20,10 +20,6 @@ use crate::{
 ///
 /// Manages the circuit, current witness values, variable scopes, and component
 /// triggering logic.  Based on snarkjs's `src/calculateWitness.js::RTCtx` class.
-///
-/// Unlike snarkjs, setting a signal doesn't run the components it completes
-/// right away. They are queued and run one at a time by [`RTCtx::run`], so
-/// deep chains of components don't nest on the stack.
 pub struct RTCtx<'a> {
     pub circuit: &'a Circuit,
     pub witness: Vec<Option<Fr>>,
@@ -36,14 +32,9 @@ pub struct RTCtx<'a> {
     ready: Vec<usize>,
     /// Components waiting for each unset signal.
     waiting: FxHashMap<usize, Vec<usize>>,
-    /// Recent inversions, indexed by the low bits of the input. Templates
-    /// often invert the same constant in every instance: circomlib's
-    /// `MontgomeryAdd` computes `1 / (a - d)` from fixed curve parameters.
+    /// Memoized results for `Fr::inverse()`
     inverses: Box<[(Fr, Fr)]>,
-    /// Recent conversions of field elements to integers, indexed by the low
-    /// bits of the input; `u64::MAX` marks values of `2^32` or more. Selectors
-    /// and loop bounds are small values that recur constantly, and each
-    /// conversion otherwise needs a Montgomery reduction.
+    /// Memoized results for `fr_to_u32`
     integers: Box<[(Fr, u64)]>,
 
     layout: &'a Layout,
